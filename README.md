@@ -361,10 +361,18 @@ It is enabled at the user's request and reduces connection security.
 ```sh
 go test -race ./...
 go vet ./...
+task e2e
 ```
+
+`task e2e` runs the end-to-end suite, including live `search` and `fetch`
+checks against the network (Lightpanda must be installed).
 
 Tests cover the CLI, URLs, process execution, error handling, per-engine grouping,
 and MCP over stdio and HTTP without querying external search engines.
+The `e2e` package builds the actual binary and exercises CLI `search`/`fetch`
+and MCP over stdio and HTTP against local HTML fixtures; browser-backed cases
+are skipped when Lightpanda is unavailable. Live network checks for `search`
+and `fetch` are opt-in: `PANDAXNG_E2E_LIVE=1 go test -v ./e2e -run Live`.
 When Lightpanda is available, integration tests start a local HTTP server
 and verify page fetching with JavaScript execution, HTTP error handling,
 and private network blocking. Local Bing HTML fixtures verify
