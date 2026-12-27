@@ -3,5 +3,7 @@ package scripts
 
 import "embed"
 
+// Parsers contains common.js and the per-engine parsers under engines/.
+//
 //go:embed common.js engines/*.js
-var Files embed.FS
+var Parsers embed.FS

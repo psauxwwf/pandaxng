@@ -15,6 +15,7 @@ var easyList []byte
 var easyPrivacy []byte
 
 // SharedAdblockLists owns list files for the lifetime of an MCP server.
+// Close waits for active users before releasing the files.
 type SharedAdblockLists struct {
 	mu      sync.RWMutex
 	args    []string

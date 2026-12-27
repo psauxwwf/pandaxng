@@ -9,10 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 func TestAdblockBlocksTrackingRequest(t *testing.T) {
@@ -98,22 +99,17 @@ func TestAdblockBlocksTrackingRequest(t *testing.T) {
 		t.Fatalf("filtered search sent requests: tracking %d, ads %d", trackingRequests.Load(), adRequests.Load())
 	}
 
-	var group sync.WaitGroup
-	errors := make(chan error, 4)
+	var group errgroup.Group
 	for range 4 {
-		group.Go(func() {
+		group.Go(func() error {
 			_, err := FetchContent(ctx, server.URL, FetchOptions{
 				Binary: binary, Timeout: 10 * time.Second, Language: "en-US", SharedAdblock: shared,
 			})
-			errors <- err
+			return err
 		})
 	}
-	group.Wait()
-	close(errors)
-	for err := range errors {
-		if err != nil {
-			t.Fatalf("concurrent filtered fetch failed: %v", err)
-		}
+	if err := group.Wait(); err != nil {
+		t.Fatalf("concurrent filtered fetch failed: %v", err)
 	}
 	if trackingRequests.Load() != 1 || adRequests.Load() != 1 {
 		t.Fatalf("concurrent filtered requests leaked: tracking %d, ads %d", trackingRequests.Load(), adRequests.Load())

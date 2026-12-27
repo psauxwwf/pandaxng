@@ -2,18 +2,21 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: "3"
 
-dotenv: ["build.env"]
-
 vars:
   GOBIN: go
-  LDFLAGS: "-extldflags '-static' -w -s -buildid="
-  GCFLAGS: "all=-dwarf=false -l"
+  GO_PACKAGES: "./..."
   BIN: "{{.ROOT_DIR}}/bin"
   APP: pandaxng
   APP_BIN: "{{.BIN}}/{{.APP}}"
   REPO_NAME:
     sh: basename "{{.ROOT_DIR}}"
   RELEASE_LINUX_ARCHIVE: "{{.BIN}}/{{.REPO_NAME}}_linux_amd64.tar.gz"
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+  COMMIT:
+    sh: git rev-parse --short HEAD 2>/dev/null || echo none
+  LDFLAGS: "-extldflags '-static' -w -s -buildid="
+  GCFLAGS: "all=-dwarf=false -l"
 
 env:
   CGO_ENABLED: "0"
@@ -32,9 +35,20 @@ tasks:
     desc: Run Go static analysis
     dir: "{{.ROOT_DIR}}"
     cmds:
-      - "{{.GOBIN}} vet ./..."
-      - "{{.GOBIN}} fmt ./..."
-      - "{{.GOBIN}} fix ./..."
+      - "{{.GOBIN}} vet {{.GO_PACKAGES}}"
+      - "{{.GOBIN}} fmt {{.GO_PACKAGES}}"
+      - "{{.GOBIN}} fix {{.GO_PACKAGES}}"
+
+  test:
+    desc: Run Go tests
+    dir: "{{.ROOT_DIR}}"
+    deps: [check]
+    env:
+      # The race detector requires cgo; builds still force static CGO_ENABLED=0.
+      CGO_ENABLED: "1"
+    cmds:
+      - "{{.GOBIN}} test {{.GO_PACKAGES}}"
+      - "{{.GOBIN}} test -race {{.GO_PACKAGES}}"
 
   e2e:
     desc: Run end-to-end tests (local fixtures and live search/fetch checks)
@@ -47,12 +61,12 @@ tasks:
   build:
     desc: Build the static Linux amd64 binary
     dir: "{{.ROOT_DIR}}"
-    deps: [setup]
+    deps: [setup, check]
     cmds:
       - >
         {{.GOBIN}} build
         -tags netgo
-        -ldflags="{{.LDFLAGS}}"
+        -ldflags="{{.LDFLAGS}}{{if .VERSION}} -X main.version={{.VERSION}} -X main.commit={{.COMMIT}}{{end}}"
         -trimpath
         -gcflags="{{.GCFLAGS}}"
         -o "{{.APP_BIN}}"

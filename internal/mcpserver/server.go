@@ -19,6 +19,7 @@ import (
 	"pandaxng/internal/pandaxng"
 )
 
+// Config configures the MCP server and its shared browser options.
 type Config struct {
 	Transport          string
 	Listen             string
@@ -31,6 +32,8 @@ type Config struct {
 	sharedAdblock      *pandaxng.SharedAdblockLists
 }
 
+// New validates config and builds an MCP server exposing the search and
+// fetch_content tools.
 func New(config Config) (*server.MCPServer, error) {
 	if config.Timeout != 0 && (config.Timeout < time.Second || config.Timeout > 2*time.Minute) {
 		return nil, fmt.Errorf("timeout must be between 1s and 2m")
@@ -191,19 +194,21 @@ func limitCalls(searchTimeout, fetchTimeout time.Duration) server.ToolHandlerMid
 	}
 }
 
+// Serve runs the MCP server over stdio or Streamable HTTP until the context is
+// canceled, the transport stops, or stdin reaches EOF.
 func Serve(ctx context.Context, config Config, stdin io.Reader, stdout, stderr io.Writer) error {
 	if config.Transport != "stdio" && config.Transport != "http" {
 		return fmt.Errorf("transport must be stdio or http")
 	}
 	lists, err := pandaxng.NewSharedAdblockLists()
 	if err != nil {
-		return err
+		return fmt.Errorf("prepare shared adblock lists: %w", err)
 	}
 	defer lists.Close()
 	config.sharedAdblock = lists
 	s, err := New(config)
 	if err != nil {
-		return err
+		return fmt.Errorf("configure MCP server: %w", err)
 	}
 	if config.Transport == "stdio" {
 		transport := server.NewStdioServer(s)
@@ -212,11 +217,14 @@ func Serve(ctx context.Context, config Config, stdin io.Reader, stdout, stderr i
 		if ctx.Err() != nil {
 			return nil
 		}
-		return err
+		if err != nil {
+			return fmt.Errorf("stdio server: %w", err)
+		}
+		return nil
 	}
 	listener, err := net.Listen("tcp", config.Listen)
 	if err != nil {
-		return err
+		return fmt.Errorf("listen on %s: %w", config.Listen, err)
 	}
 	defer listener.Close()
 	transport := server.NewStreamableHTTPServer(s, server.WithStateLess(true))

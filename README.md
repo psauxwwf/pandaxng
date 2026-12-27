@@ -6,9 +6,10 @@ paid APIs, Puppeteer, or Playwright. This is a standalone project, not a SearXNG
 
 ## Installation and build
 
-Go CLI built with **Cobra + Fang**. No built-in LLM or configuration
-files: query → Lightpanda → JSON/Markdown/HTML/text semantic tree.
-Includes an MCP server built with `mcp-go`.
+Go CLI built with **Cobra** and **Fang** (`charm.land/fang/v2`). No built-in LLM
+or configuration files: query → Lightpanda → JSON/Markdown/HTML/text semantic
+tree. Configuration is flag-only: no environment variables, config files, or
+secrets are required. Includes an MCP server built with `mcp-go`.
 JS parsers are embedded in the binary using `go:embed`.
 
 Requirements:
@@ -20,13 +21,14 @@ Requirements:
 
 Build: `task build` → `bin/pandaxng` (Linux amd64,
 `CGO_ENABLED=0`, static build). Requires Task and binutils (`strip`, `objcopy`).
+The build embeds the Git version and commit shown by `--version`.
 
 Release: `task release VERSION=v1.2.3` rebuilds the binary, packages it as
 `bin/pandaxng_linux_amd64.tar.gz`, and publishes a GitHub Release for the current
 commit with automatically generated notes. Requires `tar` and an authenticated
 GitHub CLI (`gh auth login`). Publishing again with the same tag fails.
 
-Alternatively, build directly with Go:
+For debugging, build directly with Go:
 
 ```sh
 go build -o bin/pandaxng ./cmd/pandaxng
@@ -36,7 +38,8 @@ go build -o bin/pandaxng ./cmd/pandaxng
 
 Three commands with no aliases: `search` to search (JSON), `fetch` to read a page
 (Markdown by default, also HTML or a text semantic tree),
-and `mcp` to start the MCP server.
+and `mcp` to start the MCP server. `./bin/pandaxng --version` prints the embedded
+version and commit, and `./bin/pandaxng --help` lists the commands and flags.
 
 `search`, `fetch`, and `mcp` support `--wait-until`. Defaults
 are the same for the CLI and MCP tools:
@@ -296,9 +299,9 @@ The TLS flag for outgoing requests remains insecure, just as in the CLI.
 ## How it works
 
 The Go binary builds the query and passes an embedded JS script to
-`lightpanda run -` via stdin. `scripts/common.js` opens the page with
+`lightpanda run -` via stdin. `internal/scripts/common.js` opens the page with
 `Page.goto()`, runs the DOM parser through `Page.evaluate()`, and returns an object.
-Each engine has its own selectors in `scripts/engines/`. Results
+Each engine has its own selectors in `internal/scripts/engines/`. Results
 are extracted from public web pages, not private APIs. To adapt to changes
 in a search engine's markup, edit its JS file.
 Rebuild the binary after changing embedded scripts.
@@ -308,8 +311,8 @@ Structure:
 - `cmd/pandaxng/` — `search`, `fetch`, and `mcp` commands and Fang styling;
 - `internal/pandaxng/` — Lightpanda execution, URL validation, and per-engine results;
 - `internal/mcpserver/` — MCP tools and stdio/HTTP transports;
-- `scripts/embed.go` — embedded JS parsers;
-- `scripts/common.js`, `scripts/engines/` — shared search logic and engine parsers.
+- `internal/scripts/embed.go` — embedded JS parsers;
+- `internal/scripts/common.js`, `internal/scripts/engines/` — shared search logic and engine parsers.
 
 Every invocation uses these flags:
 
@@ -359,11 +362,11 @@ It is enabled at the user's request and reduces connection security.
 ## Tests
 
 ```sh
-go test -race ./...
-go vet ./...
+task test
 task e2e
 ```
 
+`task test` runs `go vet`, `go fmt`, `go fix`, tests, and race tests.
 `task e2e` runs the end-to-end suite, including live `search` and `fetch`
 checks against the network (Lightpanda must be installed).
 
@@ -372,7 +375,9 @@ and MCP over stdio and HTTP without querying external search engines.
 The `e2e` package builds the actual binary and exercises CLI `search`/`fetch`
 and MCP over stdio and HTTP against local HTML fixtures; browser-backed cases
 are skipped when Lightpanda is unavailable. Live network checks for `search`
-and `fetch` are opt-in: `PANDAXNG_E2E_LIVE=1 go test -v ./e2e -run Live`.
+and `fetch` are opt-in via `PANDAXNG_E2E_LIVE=1` (set by `task e2e`); to run
+only those live tests while debugging, use
+`PANDAXNG_E2E_LIVE=1 go test -v ./e2e -run Live`.
 When Lightpanda is available, integration tests start a local HTTP server
 and verify page fetching with JavaScript execution, HTTP error handling,
 and private network blocking. Local Bing HTML fixtures verify

@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 func TestMCPAdblockHelper(t *testing.T) {
@@ -108,10 +108,9 @@ esac
 				t.Fatalf("expected 2 shared anonymous files, got %d", anonymous)
 			}
 
-			var group sync.WaitGroup
-			errs := make(chan error, 4)
+			var group errgroup.Group
 			for i := range 4 {
-				group.Go(func() {
+				group.Go(func() error {
 					var request mcp.CallToolRequest
 					if i%2 == 0 {
 						request.Params.Name = "search"
@@ -124,15 +123,11 @@ esac
 					if err == nil && result.IsError {
 						err = fmt.Errorf("tool error: %+v", result)
 					}
-					errs <- err
+					return err
 				})
 			}
-			group.Wait()
-			close(errs)
-			for err := range errs {
-				if err != nil {
-					t.Fatal(err)
-				}
+			if err := group.Wait(); err != nil {
+				t.Fatal(err)
 			}
 			log, err := os.ReadFile(logPath)
 			if err != nil {

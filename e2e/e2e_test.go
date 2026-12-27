@@ -183,6 +183,11 @@ func TestCLIBasics(t *testing.T) {
 		t.Fatalf("unexpected help: code=%d\nstdout:\n%s\nstderr:\n%s", result.exitCode, result.stdout, result.stderr)
 	}
 
+	result = runCLI(t, nil, "--version")
+	if result.exitCode != 0 || !strings.Contains(result.stdout, "pandaxng version") {
+		t.Fatalf("unexpected version output: code=%d stdout=%q stderr=%q", result.exitCode, result.stdout, result.stderr)
+	}
+
 	result = runCLI(t, nil, "search", "--list-engines")
 	if result.exitCode != 0 || result.stdout != "duckduckgo\nbrave\nyahoo\nbing\n" {
 		t.Fatalf("unexpected engines: code=%d stdout=%q stderr=%q", result.exitCode, result.stdout, result.stderr)

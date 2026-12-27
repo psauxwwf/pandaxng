@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"pandaxng/internal/pandaxng"
 )
 
 func TestListEngines(t *testing.T) {
@@ -34,6 +39,50 @@ func TestHelp(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "search") || !strings.Contains(output.String(), "fetch") {
 		t.Fatal(output.String())
+	}
+}
+
+func TestSubcommandHelp(t *testing.T) {
+	for _, name := range []string{"search", "fetch", "mcp"} {
+		t.Run(name, func(t *testing.T) {
+			cmd := rootCmd()
+			var output bytes.Buffer
+			cmd.SetOut(&output)
+			cmd.SetArgs([]string{name, "--help"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), "--wait-until") {
+				t.Fatalf("missing --wait-until in %s help: %s", name, output.String())
+			}
+		})
+	}
+}
+
+func TestUnknownFlag(t *testing.T) {
+	for _, args := range [][]string{
+		{"search", "test", "--unknown"},
+		{"fetch", "https://example.com", "--unknown"},
+		{"mcp", "--unknown"},
+	} {
+		cmd := rootCmd()
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err == nil {
+			t.Fatalf("expected error for %v", args)
+		}
+	}
+}
+
+func TestContextCancellation(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "lightpanda")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runFetch(ctx, "https://example.com", pandaxng.FetchOptions{Binary: binary, Timeout: time.Second}, io.Discard)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation, got %v", err)
 	}
 }
 

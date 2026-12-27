@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// Default page wait modes and timeouts shared by CLI and MCP callers.
 const (
 	DefaultSearchWaitUntil = "domcontentloaded"
 	DefaultFetchWaitUntil  = "done"
@@ -14,6 +15,7 @@ const (
 	DefaultFetchTimeout    = 30 * time.Second
 )
 
+// WaitUntilModes returns the accepted page wait state names.
 func WaitUntilModes() []string {
 	return []string{"load", "domcontentloaded", "networkalmostidle", "networkidle", "done"}
 }

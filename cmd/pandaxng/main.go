@@ -5,20 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"github.com/charmbracelet/fang"
+	"charm.land/fang/v2"
 	"github.com/spf13/cobra"
 
 	"pandaxng/internal/pandaxng"
 )
 
+var (
+	version = "dev"
+	commit  = "none"
+)
+
 func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	if err := fang.Execute(ctx, rootCmd(), fang.WithoutVersion()); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := fang.Execute(ctx, rootCmd(), fang.WithVersion(version), fang.WithCommit(commit)); err != nil {
 		os.Exit(1)
 	}
 }
@@ -40,6 +46,12 @@ func rootCmd() *cobra.Command {
 	return root
 }
 
+type searchConfig struct {
+	query       string
+	listEngines bool
+	options     pandaxng.Options
+}
+
 func searchCmd() *cobra.Command {
 	var options pandaxng.Options
 	var listEngines bool
@@ -53,29 +65,11 @@ func searchCmd() *cobra.Command {
 			return cobra.ExactArgs(1)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if listEngines {
-				for _, engine := range pandaxng.Engines() {
-					if _, err := fmt.Fprintln(cmd.OutOrStdout(), engine); err != nil {
-						return err
-					}
-				}
-				return nil
+			cfg := searchConfig{listEngines: listEngines, options: options}
+			if !listEngines {
+				cfg.query = args[0]
 			}
-			report, err := pandaxng.Search(cmd.Context(), args[0], options)
-			if err != nil {
-				return err
-			}
-			encoder := json.NewEncoder(cmd.OutOrStdout())
-			encoder.SetIndent("", "  ")
-			if err := encoder.Encode(report); err != nil {
-				return err
-			}
-			for _, engine := range report {
-				if engine.Status == "ok" || engine.Status == "empty" {
-					return nil
-				}
-			}
-			return errors.New("no search engine returned a successful response")
+			return runSearch(cmd.Context(), cfg, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().StringSliceVar(&options.Engines, "engines", pandaxng.Engines(), "comma-separated search engines")
@@ -90,6 +84,32 @@ func searchCmd() *cobra.Command {
 	return cmd
 }
 
+func runSearch(ctx context.Context, cfg searchConfig, output io.Writer) error {
+	if cfg.listEngines {
+		for _, engine := range pandaxng.Engines() {
+			if _, err := fmt.Fprintln(output, engine); err != nil {
+				return fmt.Errorf("list engines: %w", err)
+			}
+		}
+		return nil
+	}
+	report, err := pandaxng.Search(ctx, cfg.query, cfg.options)
+	if err != nil {
+		return fmt.Errorf("search: %w", err)
+	}
+	encoder := json.NewEncoder(output)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(report); err != nil {
+		return fmt.Errorf("encode search report: %w", err)
+	}
+	for _, engine := range report {
+		if engine.Status == "ok" || engine.Status == "empty" {
+			return nil
+		}
+	}
+	return errors.New("search: no search engine returned a successful response")
+}
+
 func fetchCmd() *cobra.Command {
 	var options pandaxng.FetchOptions
 	cmd := &cobra.Command{
@@ -97,12 +117,7 @@ func fetchCmd() *cobra.Command {
 		Short: "Fetch a page through Lightpanda as Markdown, HTML or a text semantic tree",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			content, err := pandaxng.FetchContent(cmd.Context(), args[0], options)
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprint(cmd.OutOrStdout(), content)
-			return err
+			return runFetch(cmd.Context(), args[0], options, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().DurationVar(&options.Timeout, "timeout", pandaxng.DefaultFetchTimeout, "fetch timeout (1s–2m)")
@@ -112,6 +127,17 @@ func fetchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&options.Binary, "lightpanda", "lightpanda", "Lightpanda executable")
 	cmd.Flags().BoolVar(&options.DisableAdblock, "disable-adblock", false, "disable EasyList and EasyPrivacy filtering")
 	return cmd
+}
+
+func runFetch(ctx context.Context, rawURL string, options pandaxng.FetchOptions, output io.Writer) error {
+	content, err := pandaxng.FetchContent(ctx, rawURL, options)
+	if err != nil {
+		return fmt.Errorf("fetch: %w", err)
+	}
+	if _, err := fmt.Fprint(output, content); err != nil {
+		return fmt.Errorf("write fetch output: %w", err)
+	}
+	return nil
 }
 
 func waitUntilFlag(cmd *cobra.Command, mode *string, fallback string) {

@@ -1,12 +1,19 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
 	"pandaxng/internal/mcpserver"
 )
+
+type mcpConfig struct {
+	server     mcpserver.Config
+	timeoutSet bool
+}
 
 func mcpCmd() *cobra.Command {
 	var config mcpserver.Config
@@ -14,10 +21,11 @@ func mcpCmd() *cobra.Command {
 		Use: "mcp", Short: "Serve MCP tools over stdio or Streamable HTTP",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("timeout") && config.Timeout == 0 {
-				return fmt.Errorf("timeout must be between 1s and 2m")
+			cfg := mcpConfig{
+				server:     config,
+				timeoutSet: cmd.Flags().Changed("timeout"),
 			}
-			return mcpserver.Serve(cmd.Context(), config, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return runMCP(cmd.Context(), cfg, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 	cmd.Flags().StringVar(&config.Transport, "transport", "stdio", "MCP transport: stdio or http")
@@ -30,4 +38,14 @@ func mcpCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&config.DisablePrivateURLs, "disable-private-urls", false, "block browser requests to private networks")
 	cmd.Flags().BoolVar(&config.DisableAdblock, "disable-adblock", false, "disable adblock by default for MCP tools")
 	return cmd
+}
+
+func runMCP(ctx context.Context, cfg mcpConfig, stdin io.Reader, stdout, stderr io.Writer) error {
+	if cfg.timeoutSet && cfg.server.Timeout == 0 {
+		return fmt.Errorf("mcp: timeout must be between 1s and 2m")
+	}
+	if err := mcpserver.Serve(ctx, cfg.server, stdin, stdout, stderr); err != nil {
+		return fmt.Errorf("mcp: %w", err)
+	}
+	return nil
 }

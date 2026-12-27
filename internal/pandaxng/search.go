@@ -1,4 +1,5 @@
-// Package pandaxng runs the embedded search parsers through Lightpanda.
+// Package pandaxng searches the web and fetches pages through Lightpanda
+// PandaScript.
 package pandaxng
 
 import (
@@ -13,17 +14,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
-	"pandaxng/scripts"
+	"golang.org/x/sync/errgroup"
+
+	"pandaxng/internal/scripts"
 )
 
 const userAgent = "AppleWebKit/537.36 (X11; Linux x86_64) (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
 
+// Engines returns the supported search engine names in default order.
 func Engines() []string { return []string{"duckduckgo", "brave", "yahoo", "bing"} }
 
+// Options configures a Search call. Zero values are invalid unless documented
+// otherwise; callers normally set every field from CLI or MCP defaults.
 type Options struct {
 	Engines              []string
 	Limit                int
@@ -37,12 +42,14 @@ type Options struct {
 	SharedAdblock        *SharedAdblockLists
 }
 
+// Result is a single search result card.
 type Result struct {
 	URL     string `json:"url"`
 	Title   string `json:"title"`
 	Content string `json:"content"`
 }
 
+// EngineReport contains one engine's result cards and diagnostics.
 type EngineReport struct {
 	Status  string   `json:"status"`
 	Results []Result `json:"results"`
@@ -55,6 +62,9 @@ type EngineReport struct {
 // Report keeps each engine's result cards and diagnostics under its name.
 type Report map[string]EngineReport
 
+// Search queries the selected engines concurrently and returns their reports.
+// Validation errors are returned before any browser starts; per-engine failures
+// stay in the report.
 func Search(ctx context.Context, query string, options Options) (Report, error) {
 	report := Report{}
 	if strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > 2000 {
@@ -96,9 +106,9 @@ func Search(ctx context.Context, query string, options Options) (Report, error) 
 	defer cleanup()
 	reports := make([]EngineReport, len(engines))
 	semaphore := make(chan struct{}, options.Jobs)
-	var group sync.WaitGroup
+	var group errgroup.Group
 	for i, engine := range engines {
-		group.Go(func() {
+		group.Go(func() error {
 			select {
 			case semaphore <- struct{}{}:
 				defer func() { <-semaphore }()
@@ -106,9 +116,12 @@ func Search(ctx context.Context, query string, options Options) (Report, error) 
 			case <-ctx.Done():
 				reports[i] = EngineReport{Status: "error", Results: []Result{}, Error: ctx.Err().Error()}
 			}
+			return nil
 		})
 	}
-	group.Wait()
+	if err := group.Wait(); err != nil {
+		return report, fmt.Errorf("run search engines: %w", err)
+	}
 	// Populate the map only after workers finish; concurrent map writes are unsafe.
 	for i, engine := range engines {
 		report[engine] = reports[i]
@@ -144,8 +157,8 @@ func makeScript(engine, query string, options Options) string {
 		WaitUntil string `json:"waitUntil"`
 	}{searchURL(engine, query, options.Limit), options.Limit, options.Timeout.Milliseconds(), options.WaitUntil})
 	// Engine names are validated before reading these embedded files.
-	common, _ := scripts.Files.ReadFile("common.js")
-	parser, _ := scripts.Files.ReadFile("engines/" + engine + ".js")
+	common, _ := scripts.Parsers.ReadFile("common.js")
+	parser, _ := scripts.Parsers.ReadFile("engines/" + engine + ".js")
 	return "const request = " + string(request) + ";\n" + string(common) + "\n" + string(parser)
 }
 

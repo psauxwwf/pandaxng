@@ -12,6 +12,7 @@ import (
 	"time"
 )
 
+// FetchOptions configures FetchContent.
 type FetchOptions struct {
 	Binary               string
 	Timeout              time.Duration
@@ -23,12 +24,16 @@ type FetchOptions struct {
 	SharedAdblock        *SharedAdblockLists
 }
 
+// DefaultFetchFormat is the output format used when FetchOptions.Format is
+// empty.
 const DefaultFetchFormat = "md"
 
+// FetchFormats returns the accepted fetch output format names.
 func FetchFormats() []string { return []string{"md", "html", "semantic_tree_text"} }
 
 // FetchContent loads an HTTP(S) page with JavaScript and returns its selected dump.
-// This local CLI helper permits private network URLs; it is not an SSRF boundary.
+// This local helper permits private network URLs; it is not an SSRF boundary.
+// If a non-default wait mode fails, it retries once with domcontentloaded.
 func FetchContent(ctx context.Context, rawURL string, options FetchOptions) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
