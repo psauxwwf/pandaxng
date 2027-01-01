@@ -167,9 +167,10 @@ Runs `lightpanda fetch --dump <format> --log-format pretty --log-level info`
 (`md` is converted to `markdown`)
 with the same User-Agent and TLS flag as search. The default wait mode is `networkalmostidle`,
 with a 10-second timeout per attempt. The page is loaded with JavaScript
-execution, and its full content is printed in the selected format (without a JSON wrapper).
-Lightpanda logs are kept separate
-from the content; on failure, diagnostics go to stderr and the exit code is `1`.
+execution, and its content is printed in the selected format (without a JSON wrapper).
+Each Lightpanda process has a 32 MiB stdout limit; exceeding it is an explicit
+error, not a successful truncated response. Stderr is kept separate from content
+as a bounded diagnostic tail; on failure, diagnostics go to stderr and the exit code is `1`.
 HTTP 4xx/5xx pages are returned as content, rather than treated as fetch errors.
 Supports `--format`, `--timeout`, `--wait-until`, `--language`, `--disable-adblock`,
 and `--lightpanda`; `Ctrl+C` stops the process.
@@ -217,8 +218,10 @@ Explicit `mcp --timeout` and `mcp --wait-until` flags override the corresponding
 for both tools. The `wait_until` and `timeout` arguments are **optional**:
 omit them to use the server settings.
 `wait_until` overrides the mode for a single call; the same five values are accepted.
-`timeout` is an integer number of seconds from 1 to 120 (per engine for search),
-overriding the browser timeout and the overall deadline for the call, including slot wait time.
+`timeout` is an integer number of seconds from 1 to 120 (per engine for search).
+It overrides the browser timeout. The overall MCP call deadline, including time
+spent waiting for a slot, is `timeout + 3s` for search and
+`2 × (timeout + 3s)` for fetch, allowing for its retry.
 Precedence: MCP request argument → server flag → tool default.
 
 Adblock is enabled by default. For either tool, the optional boolean
@@ -258,10 +261,11 @@ For a text semantic tree:
 ```
 
 Tool errors are returned as MCP `isError`; when search partially succeeds,
-failures from the other engines remain in the report. At most
-3 tool calls run concurrently, with each search launching up to 3 browsers. Slot wait time is also
-bounded by the timeout. `Ctrl+C` stops the server and browsers; closing stdin
-shuts down the stdio server.
+failures from the other engines remain in the report. At most 3 tool calls run
+concurrently, with up to 6 more waiting; calls beyond that limit immediately
+return an MCP tool error. Each search launches up to 3 browsers. Slot wait time
+is included in the overall deadline. `Ctrl+C` stops the server and browsers;
+closing stdin shuts down the stdio server.
 
 Example stdio configuration for an MCP client (replace the path with an absolute path):
 

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -519,6 +522,53 @@ func TestHTTPOriginAndHost(t *testing.T) {
 	}
 }
 
+func TestHTTPRequestBodyLimit(t *testing.T) {
+	s := server.NewMCPServer("test", "1")
+	transport := server.NewStreamableHTTPServer(s, server.WithStateLess(true))
+	defer transport.Shutdown(context.Background())
+	handler := httpHandler(transport)
+	const message = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	for _, tc := range []struct {
+		name      string
+		size      int
+		streaming bool
+		oversized bool
+	}{
+		{name: "exact limit", size: 1 << 20},
+		{name: "one byte over", size: 1<<20 + 1, oversized: true},
+		{name: "streamed one byte over", size: 1<<20 + 1, streaming: true, oversized: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := message + strings.Repeat(" ", tc.size-len(message))
+			req := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(body))
+			if tc.streaming {
+				req.ContentLength = -1
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("MCP-Protocol-Version", mcp.LATEST_LEGACY_PROTOCOL_VERSION)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, req)
+			var response struct {
+				Result json.RawMessage `json:"result"`
+				Error  *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatalf("invalid JSON response: %v: %s", err, recorder.Body.String())
+			}
+			if tc.oversized {
+				if response.Error == nil || !strings.Contains(response.Error.Message, "request body too large") {
+					t.Fatalf("oversized body was not rejected: %s", recorder.Body.String())
+				}
+			} else if recorder.Code != http.StatusOK || response.Error != nil || len(response.Result) == 0 {
+				t.Fatalf("body at limit rejected: status %d, body %s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
 func TestConfigErrors(t *testing.T) {
 	config := testConfig(t)
 	config.Transport = "sse"
@@ -679,5 +729,144 @@ func TestToolDeadlines(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// Deadline is queried after a call has reserved capacity, before it waits for
+// an active slot. This lets the test synchronize without timing assumptions.
+type admissionSignalContext struct {
+	context.Context
+	admitted chan struct{}
+	once     sync.Once
+}
+
+func (c *admissionSignalContext) Deadline() (time.Time, bool) {
+	c.once.Do(func() { close(c.admitted) })
+	return c.Context.Deadline()
+}
+
+func TestToolCallSaturationAndCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started := make(chan struct{}, 9)
+	release := make(chan struct{})
+	var active atomic.Int32
+	handlerFailure := errors.New("handler failed")
+	handler := limitCalls(time.Minute, time.Minute)(func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if active.Add(1) > 3 {
+			active.Add(-1)
+			return nil, errors.New("more than three active calls")
+		}
+		defer active.Add(-1)
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if request.GetArguments()["fail"] == true {
+			return nil, handlerFailure
+		}
+		return mcp.NewToolResultText("ok"), nil
+	})
+	type outcome struct {
+		result *mcp.CallToolResult
+		err    error
+	}
+	call := func(callCtx context.Context, args map[string]any) <-chan outcome {
+		done := make(chan outcome, 1)
+		go func() {
+			var request mcp.CallToolRequest
+			request.Params.Name = "search"
+			request.Params.Arguments = args
+			result, err := handler(callCtx, request)
+			done <- outcome{result, err}
+		}()
+		return done
+	}
+	receive := func(done <-chan outcome) outcome {
+		t.Helper()
+		select {
+		case result := <-done:
+			return result
+		case <-ctx.Done():
+			t.Fatal("tool call did not complete")
+			return outcome{}
+		}
+	}
+	assertToolError := func(got outcome, message string) {
+		t.Helper()
+		if got.err != nil || got.result == nil || !got.result.IsError || len(got.result.Content) != 1 {
+			t.Fatalf("expected tool error %q, got result=%+v error=%v", message, got.result, got.err)
+		}
+		text, ok := got.result.Content[0].(mcp.TextContent)
+		if !ok || text.Text != message {
+			t.Fatalf("expected tool error %q, got %+v", message, got.result.Content)
+		}
+	}
+	waitAdmission := func(callCtx context.Context) <-chan outcome {
+		t.Helper()
+		signaled := &admissionSignalContext{Context: callCtx, admitted: make(chan struct{})}
+		done := call(signaled, nil)
+		select {
+		case <-signaled.admitted:
+		case result := <-done:
+			t.Fatalf("waiting call failed before admission: %+v", result)
+		case <-ctx.Done():
+			t.Fatal("waiting call was not admitted")
+		}
+		return done
+	}
+
+	running := []<-chan outcome{
+		call(ctx, map[string]any{"fail": true}),
+		call(ctx, nil),
+		call(ctx, nil),
+	}
+	for range running {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("active calls did not start")
+		}
+	}
+	queuedCtx, cancelQueued := context.WithCancel(ctx)
+	defer cancelQueued()
+	waiting := []<-chan outcome{waitAdmission(queuedCtx)}
+	for range 5 {
+		waiting = append(waiting, waitAdmission(ctx))
+	}
+	const overload = "tool call capacity exceeded: 3 active and 6 waiting; retry later"
+	assertToolError(receive(call(ctx, nil)), overload)
+	assertToolError(receive(call(ctx, map[string]any{"timeout": 121})), "timeout must be between 1 and 120 seconds")
+	canceledCtx, cancelImmediately := context.WithCancel(ctx)
+	cancelImmediately()
+	assertToolError(receive(call(canceledCtx, nil)), "context canceled")
+
+	cancelQueued()
+	assertToolError(receive(waiting[0]), "context canceled")
+	waiting[0] = waitAdmission(ctx)
+	assertToolError(receive(call(ctx, nil)), overload)
+
+	close(release)
+	for i, done := range running {
+		got := receive(done)
+		if i == 0 {
+			if !errors.Is(got.err, handlerFailure) {
+				t.Fatalf("handler error lost: %v", got.err)
+			}
+		} else if got.err != nil || got.result == nil || got.result.IsError {
+			t.Fatalf("active call failed: %+v", got)
+		}
+	}
+	for _, done := range waiting {
+		got := receive(done)
+		if got.err != nil || got.result == nil || got.result.IsError {
+			t.Fatalf("waiting call failed: %+v", got)
+		}
+	}
+	got := receive(call(ctx, nil))
+	if got.err != nil || got.result == nil || got.result.IsError {
+		t.Fatalf("capacity not released after calls finished: %+v", got)
 	}
 }

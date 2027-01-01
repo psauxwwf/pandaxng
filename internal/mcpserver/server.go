@@ -20,6 +20,19 @@ import (
 )
 
 // Config configures the MCP server and its shared browser options.
+// Serve requires Transport to be "stdio" or "http"; Listen is the HTTP TCP
+// address (empty uses an arbitrary port on all interfaces). Binary must name
+// an executable or a path to one. Language is passed to the browser as-is.
+//
+// Timeout is zero for the tool defaults (20s per search engine, 10s per fetch
+// attempt), or must be between 1s and 2m inclusive. WaitUntil is empty for
+// the tool defaults (domcontentloaded for search, networkalmostidle for fetch),
+// or a supported browser wait mode. Tool arguments override these options.
+// DisablePrivateURLs blocks private networks; DisableAdblock turns off adblock.
+// Both are disabled by default.
+//
+// At most three tool calls run concurrently and six more may wait; additional
+// calls receive an MCP tool error. HTTP request bodies are limited to 1 MiB.
 type Config struct {
 	Transport          string
 	Listen             string
@@ -163,9 +176,10 @@ func requestTimeout(request mcp.CallToolRequest, fallback time.Duration) (time.D
 	return time.Duration(*args.Timeout) * time.Second, nil
 }
 
-// Bound both active tool calls and time spent waiting for a free slot.
+// Bound active and queued tool calls and time spent waiting for a free slot.
 func limitCalls(searchTimeout, fetchTimeout time.Duration) server.ToolHandlerMiddleware {
 	slots := make(chan struct{}, 3)
+	admitted := make(chan struct{}, 3+6)
 	return func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 		return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			timeout := searchTimeout
@@ -181,7 +195,22 @@ func limitCalls(searchTimeout, fetchTimeout time.Duration) server.ToolHandlerMid
 			if request.Params.Name == "fetch_content" {
 				deadline *= 2
 			}
-			ctx, cancel := context.WithTimeout(ctx, deadline)
+			expires := time.Now().Add(deadline)
+			if err := ctx.Err(); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			select {
+			case admitted <- struct{}{}:
+				defer func() { <-admitted }()
+			case <-ctx.Done():
+				return mcp.NewToolResultError(ctx.Err().Error()), nil
+			default:
+				if err := ctx.Err(); err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
+				return mcp.NewToolResultError("tool call capacity exceeded: 3 active and 6 waiting; retry later"), nil
+			}
+			ctx, cancel := context.WithDeadline(ctx, expires)
 			defer cancel()
 			select {
 			case slots <- struct{}{}:
@@ -243,12 +272,15 @@ func Serve(ctx context.Context, config Config, stdin io.Reader, stdout, stderr i
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
-		return err
+		return fmt.Errorf("serve MCP HTTP: %w", err)
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		defer httpServer.Close()
-		return httpServer.Shutdown(shutdownCtx)
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown MCP HTTP: %w", err)
+		}
+		return nil
 	}
 }
 

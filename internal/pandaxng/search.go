@@ -3,7 +3,6 @@
 package pandaxng
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -27,8 +26,14 @@ const userAgent = "AppleWebKit/537.36 (X11; Linux x86_64) (KHTML, like Gecko) Ch
 // Engines returns the supported search engine names in default order.
 func Engines() []string { return []string{"duckduckgo", "brave", "yahoo", "bing"} }
 
-// Options configures a Search call. Zero values are invalid unless documented
-// otherwise; callers normally set every field from CLI or MCP defaults.
+// Options configures Search. Engines must contain at least one supported name;
+// names are trimmed, case-insensitive, and deduplicated. Limit must be 1–50,
+// Jobs 1–4, and Timeout 1s–2m inclusive. Binary must name an executable on
+// PATH or a path to one. An empty WaitUntil selects domcontentloaded; other
+// values must be returned by WaitUntilModes. Language is passed through
+// unchanged. BlockPrivateNetworks and DisableAdblock default to false. A nil
+// SharedAdblock creates temporary lists per call; a non-nil value shares them,
+// unless DisableAdblock is true.
 type Options struct {
 	Engines              []string
 	Limit                int
@@ -64,7 +69,9 @@ type Report map[string]EngineReport
 
 // Search queries the selected engines concurrently and returns their reports.
 // Validation errors are returned before any browser starts; per-engine failures
-// stay in the report.
+// stay in the report. Each engine's stdout is limited to 32 MiB; exceeding it
+// produces an error report. Only the last 2000 bytes of stderr are retained for
+// diagnostics.
 func Search(ctx context.Context, query string, options Options) (Report, error) {
 	report := Report{}
 	if strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > 2000 {
@@ -181,23 +188,18 @@ func runEngine(ctx context.Context, engine, query string, options Options, adblo
 	cmd.WaitDelay = time.Second
 	cmd.Env = browserEnv()
 	cmd.Stdin = strings.NewReader(makeScript(engine, query, options))
-	var stdout, stderr bytes.Buffer
+	stdout := boundedOutput{limit: maxBrowserStdout}
+	stderr := boundedOutput{limit: maxBrowserStderr, tail: true}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		report.Error = strings.TrimSpace(stderr.String())
-		if len(report.Error) > 2000 {
-			report.Error = report.Error[len(report.Error)-2000:]
-		}
-		if report.Error == "" {
-			report.Error = err.Error()
-		}
-		if ctx.Err() == context.DeadlineExceeded || strings.Contains(strings.ToLower(report.Error), "navigation timed out") {
+	if err := browserOutputError(ctx, cmd.Run(), &stdout, &stderr); err != nil {
+		report.Error = err.Error()
+		if !stdout.overflow && (ctx.Err() == context.DeadlineExceeded || strings.Contains(strings.ToLower(report.Error), "navigation timed out")) {
 			report.Status = "timeout"
 		}
 		return report
 	}
 	var data EngineReport
-	if err := json.Unmarshal(stdout.Bytes(), &data); err != nil {
+	if err := json.Unmarshal(stdout.data, &data); err != nil {
 		report.Error = "invalid PandaScript response: " + err.Error()
 		return report
 	}

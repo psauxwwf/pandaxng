@@ -30,6 +30,13 @@ MCP, request arguments take precedence over server flags, which take precedence
 over tool defaults. A failed fetch using a wait mode other than
 `domcontentloaded` is retried once with `domcontentloaded`; each attempt has
 its own timeout. Cancellation and HTTP error status alone do not trigger a retry.
+The overall MCP deadline includes queue time: `timeout + 3s` for search and
+`2 × (timeout + 3s)` for fetch, including its possible retry.
+
+Each Lightpanda process has a 32 MiB stdout limit; exceeding it produces an
+explicit error, not truncated success. Stderr retains a bounded diagnostic tail.
+MCP allows 3 active tool calls and 6 waiting calls; excess calls immediately
+return an MCP tool error.
 
 ## Conventions
 

@@ -1,7 +1,6 @@
 package pandaxng
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/url"
@@ -12,7 +11,13 @@ import (
 	"time"
 )
 
-// FetchOptions configures FetchContent.
+// FetchOptions configures FetchContent. Timeout is required and must be between
+// 1s and 2m inclusive; Binary must name an executable on PATH or a path to one.
+// An empty WaitUntil selects networkalmostidle; other values must be returned by
+// WaitUntilModes. An empty Format selects md; markdown is an alias for md.
+// Language is passed through unchanged. BlockPrivateNetworks and DisableAdblock
+// default to false. A nil SharedAdblock creates temporary lists per call; a
+// non-nil value shares them, unless DisableAdblock is true.
 type FetchOptions struct {
 	Binary               string
 	Timeout              time.Duration
@@ -33,7 +38,10 @@ func FetchFormats() []string { return []string{"md", "html", "semantic_tree_text
 
 // FetchContent loads an HTTP(S) page with JavaScript and returns its selected dump.
 // This local helper permits private network URLs; it is not an SSRF boundary.
-// If a non-default wait mode fails, it retries once with domcontentloaded.
+// A failed attempt using any wait mode except domcontentloaded is retried once
+// with domcontentloaded unless the caller's context is canceled. Each attempt
+// retains at most 32 MiB of stdout; exceeding it fails the attempt. On errors,
+// only the last 2000 bytes of stderr are retained for diagnostics.
 func FetchContent(ctx context.Context, rawURL string, options FetchOptions) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
@@ -75,12 +83,14 @@ func FetchContent(ctx context.Context, rawURL string, options FetchOptions) (str
 func fetchAttempt(ctx context.Context, binary, rawURL, dump, waitUntil, millis string, options FetchOptions, adblockArgs []string, adblockFiles []*os.File) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, options.Timeout+3*time.Second)
 	defer cancel()
-	args := []string{"fetch",
+	args := []string{
+		"fetch",
 		"--log-format", "pretty", "--log-level", "info", "--dump", dump,
 		"--user-agent", userAgent, "--insecure-disable-tls-host-verification",
 		"--locale", options.Language, "--http-timeout", millis, "--watchdog-ms", millis,
 		"--wait-until", waitUntil, "--wait-ms", millis, "--terminate-ms", millis,
-		"--http-max-response-size", "16777216", "--v8-max-heap-mb", "256"}
+		"--http-max-response-size", "16777216", "--v8-max-heap-mb", "256",
+	}
 	args = append(args, adblockArgs...)
 	if options.BlockPrivateNetworks {
 		args = append(args, "--block-private-networks")
@@ -90,22 +100,13 @@ func fetchAttempt(ctx context.Context, binary, rawURL, dump, waitUntil, millis s
 	cmd.ExtraFiles = adblockFiles
 	cmd.Env = browserEnv()
 	cmd.WaitDelay = time.Second
-	var stdout, stderr bytes.Buffer
+	stdout := boundedOutput{limit: maxBrowserStdout}
+	stderr := boundedOutput{limit: maxBrowserStderr, tail: true}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("fetch content: %w", ctx.Err())
-		}
-		detail := strings.TrimSpace(stderr.String())
-		if len(detail) > 2000 {
-			detail = detail[len(detail)-2000:]
-		}
-		if detail != "" {
-			return "", fmt.Errorf("fetch content: %w: %s", err, detail)
-		}
+	if err := browserOutputError(ctx, cmd.Run(), &stdout, &stderr); err != nil {
 		return "", fmt.Errorf("fetch content: %w", err)
 	}
-	return stdout.String(), nil
+	return string(stdout.data), nil
 }
 
 func browserEnv() []string {
