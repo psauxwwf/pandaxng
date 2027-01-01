@@ -11,17 +11,10 @@ vars:
   REPO_NAME:
     sh: basename "{{.ROOT_DIR}}"
   RELEASE_LINUX_ARCHIVE: "{{.BIN}}/{{.REPO_NAME}}_linux_amd64.tar.gz"
-  VERSION:
-    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
   COMMIT:
     sh: git rev-parse --short HEAD 2>/dev/null || echo none
   LDFLAGS: "-extldflags '-static' -w -s -buildid="
   GCFLAGS: "all=-dwarf=false -l"
-
-env:
-  CGO_ENABLED: "0"
-  GOARCH: amd64
-  GOOS: linux
 
 tasks:
   setup:
@@ -35,20 +28,17 @@ tasks:
     desc: Run Go static analysis
     dir: "{{.ROOT_DIR}}"
     cmds:
-      - "{{.GOBIN}} vet {{.GO_PACKAGES}}"
-      - "{{.GOBIN}} fmt {{.GO_PACKAGES}}"
-      - "{{.GOBIN}} fix {{.GO_PACKAGES}}"
+      - "GOOS={{OS}} GOARCH={{ARCH}} {{.GOBIN}} vet {{.GO_PACKAGES}}"
+      - "GOOS={{OS}} GOARCH={{ARCH}} {{.GOBIN}} fmt {{.GO_PACKAGES}}"
+      - "GOOS={{OS}} GOARCH={{ARCH}} {{.GOBIN}} fix {{.GO_PACKAGES}}"
 
   test:
     desc: Run Go tests
     dir: "{{.ROOT_DIR}}"
     deps: [check]
-    env:
-      # The race detector requires cgo; builds still force static CGO_ENABLED=0.
-      CGO_ENABLED: "1"
     cmds:
-      - "{{.GOBIN}} test {{.GO_PACKAGES}}"
-      - "{{.GOBIN}} test -race {{.GO_PACKAGES}}"
+      - "GOOS={{OS}} GOARCH={{ARCH}} CGO_ENABLED=1 {{.GOBIN}} test {{.GO_PACKAGES}}"
+      - "GOOS={{OS}} GOARCH={{ARCH}} CGO_ENABLED=1 {{.GOBIN}} test -race {{.GO_PACKAGES}}"
 
   e2e:
     desc: Run end-to-end tests (local fixtures and live search/fetch checks)
@@ -56,17 +46,30 @@ tasks:
     env:
       PANDAXNG_E2E_LIVE: "1"
     cmds:
-      - "{{.GOBIN}} test -v -count=1 ./e2e"
+      - "GOOS={{OS}} GOARCH={{ARCH}} {{.GOBIN}} test -v -count=1 ./e2e"
 
   build:
     desc: Build the static Linux amd64 binary
     dir: "{{.ROOT_DIR}}"
-    deps: [setup, check]
+    deps: [check]
+    vars:
+      LOCAL_VERSION:
+        sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+    cmds:
+      - task: build:binary
+        vars:
+          BUILD_VERSION: "{{if .VERSION}}{{.VERSION}}{{else}}{{.LOCAL_VERSION}}{{end}}"
+
+  build:binary:
+    desc: Build and strip the static Linux amd64 binary
+    internal: true
+    dir: "{{.ROOT_DIR}}"
+    deps: [setup]
     cmds:
       - >
-        {{.GOBIN}} build
+        GOOS=linux GOARCH=amd64 CGO_ENABLED=0 {{.GOBIN}} build
         -tags netgo
-        -ldflags="{{.LDFLAGS}}{{if .VERSION}} -X main.version={{.VERSION}} -X main.commit={{.COMMIT}}{{end}}"
+        -ldflags={{printf "%s -X main.version=%s -X main.commit=%s" .LDFLAGS .BUILD_VERSION .COMMIT | shellQuote}}
         -trimpath
         -gcflags="{{.GCFLAGS}}"
         -o "{{.APP_BIN}}"
@@ -79,7 +82,33 @@ tasks:
     dir: "{{.ROOT_DIR}}"
     requires:
       vars: [VERSION]
-    deps: [build]
+    preconditions:
+      - sh: "test -n {{.VERSION | shellQuote}}"
+        msg: Supply a non-empty VERSION explicitly for release
+      - sh: 'status=$(git status --porcelain --untracked-files=all) && [ -z "$status" ]'
+        msg: Release requires a clean Git working tree
     cmds:
+      - 'test -n {{.VERSION | shellQuote}} || { echo "Supply a non-empty VERSION explicitly for release" >&2; exit 1; }'
+      - task: release:check-clean
+      - task: check
+      - task: release:check-clean
+      - task: build:binary
+        vars:
+          BUILD_VERSION: "{{.VERSION}}"
+      - task: release:check-clean
       - tar -czf "{{.RELEASE_LINUX_ARCHIVE}}" -C "{{.BIN}}" "{{.APP}}"
-      - gh release create "{{.VERSION}}" "{{.RELEASE_LINUX_ARCHIVE}}" --target "$(git rev-parse HEAD)" --generate-notes
+      - task: release:check-clean
+      - gh release create {{.VERSION | shellQuote}} "{{.RELEASE_LINUX_ARCHIVE}}" --target "$(git rev-parse HEAD)" --generate-notes
+
+  release:check-clean:
+    desc: Ensure the Git working tree is clean for release
+    internal: true
+    dir: "{{.ROOT_DIR}}"
+    silent: true
+    cmds:
+      - |
+        status=$(git status --porcelain --untracked-files=all) || exit 1
+        if [ -n "$status" ]; then
+          echo "Release requires a clean Git working tree" >&2
+          exit 1
+        fi

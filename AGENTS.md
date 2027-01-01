@@ -12,10 +12,12 @@ through Lightpanda PandaScript. Search parsers are embedded JS files under
 Use Task for builds, checks, and tests:
 
 - `task check` — run `go vet`, `go fmt`, and `go fix`.
-- `task test` — run the unit and integration tests with `-race` (depends on `check`).
+- `task test` — run the unit and integration tests on the host with `-race` (depends on `check`).
 - `task build` — build the static stripped Linux amd64 binary at `bin/pandaxng`.
-- `task e2e` — run the end-to-end suite, including live network checks.
+- `task e2e` — run the end-to-end suite on the host, including live network checks.
 - `task release VERSION=v1.2.3` — build, archive, and publish a GitHub release.
+  `VERSION` must be explicitly supplied and non-empty; the Git working tree must
+  be clean before building and again after the checks, which may modify files.
 
 `binutils` (`strip`, `objcopy`) is required for `task build`. `task e2e` and
 browser-backed integration tests require Lightpanda on `PATH` and skip when it

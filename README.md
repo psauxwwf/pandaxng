@@ -22,10 +22,14 @@ Requirements:
 Build: `task build` → `bin/pandaxng` (Linux amd64,
 `CGO_ENABLED=0`, static build). Requires Task and binutils (`strip`, `objcopy`).
 The build embeds the Git version and commit shown by `--version`.
+Go and Task versions are not pinned; builds made with different versions may
+differ, so reproducibility across toolchain versions is not guaranteed.
 
 Release: `task release VERSION=v1.2.3` rebuilds the binary, packages it as
 `bin/pandaxng_linux_amd64.tar.gz`, and publishes a GitHub Release for the current
-commit with automatically generated notes. Requires `tar` and an authenticated
+commit with automatically generated notes. `VERSION` must be explicitly supplied
+and non-empty. The Git working tree must be clean before the build and remain
+clean after its checks, which may modify files. Requires `tar` and an authenticated
 GitHub CLI (`gh auth login`). Publishing again with the same tag fails.
 
 For debugging, build directly with Go:
@@ -374,7 +378,8 @@ task test
 task e2e
 ```
 
-`task test` runs `go vet`, `go fmt`, `go fix`, tests, and race tests.
+`task test` runs `go vet`, `go fmt`, `go fix`, tests, and race tests on the host;
+`task e2e` also runs on the host. The build target remains Linux amd64.
 `task e2e` runs the end-to-end suite, including live `search` and `fetch`
 checks against the network (Lightpanda must be installed).
 
