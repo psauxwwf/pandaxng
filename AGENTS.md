@@ -21,6 +21,16 @@ Use Task for builds, checks, and tests:
 browser-backed integration tests require Lightpanda on `PATH` and skip when it
 is missing.
 
+## Browser defaults
+
+CLI `fetch` and MCP `fetch_content` default to `networkalmostidle` with a
+10-second timeout per attempt; CLI and MCP `search` default to `domcontentloaded` with a
+20-second timeout per engine. Explicit CLI flags override these defaults. For
+MCP, request arguments take precedence over server flags, which take precedence
+over tool defaults. A failed fetch using a wait mode other than
+`domcontentloaded` is retried once with `domcontentloaded`; each attempt has
+its own timeout. Cancellation and HTTP error status alone do not trigger a retry.
+
 ## Conventions
 
 - Layout: `cmd/pandaxng/` wires CLI commands and starts the app; domain logic

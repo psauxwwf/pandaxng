@@ -133,14 +133,19 @@ printf '%s\n' '{"status":"ok","results":[{"url":"https://www.bing.com/ck/a?u=a1a
 
 func TestInvalidArguments(t *testing.T) {
 	for _, args := range [][]string{
-		{"search"}, {"search", "a", "b"},
+		{"search"},
+		{"search", "a", "b"},
 		{"search", "query", "--timeout", "0s"},
 		{"search", "query", "--engines", "google"},
 		{"search", "query", "--wait-until", "invalid"},
 		{"fetch", "https://example.com", "--wait-until", "invalid"},
 		{"mcp", "--wait-until", "invalid"},
-		{"query"}, {"fetch-content", "https://example.com"}, {"fetch_content", "https://example.com"},
-		{"mcp", "extra"}, {"mcp", "--transport", "sse"}, {"mcp", "--timeout", "0s"},
+		{"query"},
+		{"fetch-content", "https://example.com"},
+		{"fetch_content", "https://example.com"},
+		{"mcp", "extra"},
+		{"mcp", "--transport", "sse"},
+		{"mcp", "--timeout", "0s"},
 	} {
 		cmd := rootCmd()
 		cmd.SetArgs(args)
@@ -281,7 +286,7 @@ func TestWaitUntilFlags(t *testing.T) {
 		case "search":
 			wantMode, wantTimeout = "domcontentloaded", 20*time.Second
 		case "fetch":
-			wantMode, wantTimeout = "done", 30*time.Second
+			wantMode, wantTimeout = "networkalmostidle", 10*time.Second
 		}
 		if err != nil || mode != wantMode {
 			t.Fatalf("%s: default wait-until %q, error %v", cmd.Name(), mode, err)
@@ -330,8 +335,11 @@ func TestFetchArguments(t *testing.T) {
 
 func TestFetchFormatCommand(t *testing.T) {
 	for _, tc := range []struct{ format, dump string }{
-		{"", "markdown"}, {"md", "markdown"}, {"markdown", "markdown"},
-		{"html", "html"}, {"semantic_tree_text", "semantic_tree_text"},
+		{"", "markdown"},
+		{"md", "markdown"},
+		{"markdown", "markdown"},
+		{"html", "html"},
+		{"semantic_tree_text", "semantic_tree_text"},
 	} {
 		t.Run(tc.format, func(t *testing.T) {
 			binary := filepath.Join(t.TempDir(), "lightpanda")

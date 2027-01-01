@@ -10,9 +10,9 @@ import (
 // Default page wait modes and timeouts shared by CLI and MCP callers.
 const (
 	DefaultSearchWaitUntil = "domcontentloaded"
-	DefaultFetchWaitUntil  = "done"
+	DefaultFetchWaitUntil  = "networkalmostidle"
 	DefaultSearchTimeout   = 20 * time.Second
-	DefaultFetchTimeout    = 30 * time.Second
+	DefaultFetchTimeout    = 10 * time.Second
 )
 
 // WaitUntilModes returns the accepted page wait state names.

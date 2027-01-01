@@ -67,12 +67,14 @@ printf '# Заголовок\n\n[Ссылка](https://example.com/)\n'
 		}
 	}
 	args = append(args[:len(args)-5], args[len(args)-1])
-	want := []string{"fetch", "--log-format", "pretty", "--log-level", "info", "--dump", "markdown",
+	want := []string{
+		"fetch", "--log-format", "pretty", "--log-level", "info", "--dump", "markdown",
 		"--user-agent", userAgent, "--insecure-disable-tls-host-verification",
 		"--locale", "ru-RU", "--http-timeout", "20000", "--watchdog-ms", "20000",
-		"--wait-until", "done", "--wait-ms", "20000", "--terminate-ms", "20000",
+		"--wait-until", "networkalmostidle", "--wait-ms", "20000", "--terminate-ms", "20000",
 		"--http-max-response-size", "16777216", "--v8-max-heap-mb", "256",
-		"https://example.com/?q=a&b=2"}
+		"https://example.com/?q=a&b=2",
+	}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("unexpected arguments: %q", args)
 	}
@@ -110,8 +112,11 @@ func TestFetchValidation(t *testing.T) {
 
 func TestFetchFormats(t *testing.T) {
 	for _, tc := range []struct{ format, dump string }{
-		{"", "markdown"}, {"md", "markdown"}, {"markdown", "markdown"},
-		{"html", "html"}, {"semantic_tree_text", "semantic_tree_text"},
+		{"", "markdown"},
+		{"md", "markdown"},
+		{"markdown", "markdown"},
+		{"html", "html"},
+		{"semantic_tree_text", "semantic_tree_text"},
 	} {
 		t.Run(tc.format, func(t *testing.T) {
 			binary := fakeFetchBinary(t, `while [ "$#" -gt 0 ]; do
@@ -308,7 +313,19 @@ func TestFetchLightpandaIntegration(t *testing.T) {
 	options := FetchOptions{Binary: binary, Timeout: 5 * time.Second, Language: "ru-RU"}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	// The default may return before the delayed JavaScript runs.
 	content, err := FetchContent(ctx, server.URL, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"# Пример", "[Link](https://example.com"} {
+		if !strings.Contains(content, text) {
+			t.Fatalf("missing %q in default Markdown: %q", text, content)
+		}
+	}
+
+	options.WaitUntil = "done"
+	content, err = FetchContent(ctx, server.URL, options)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -599,7 +599,7 @@ esac
 					for _, requestedTimeout := range []int{0, 1, 60, 120} {
 						mode := tc.want
 						if mode == "" {
-							mode = "done"
+							mode = "networkalmostidle"
 							if name == "search" {
 								mode = "domcontentloaded"
 							}
@@ -608,7 +608,7 @@ esac
 						want := "--wait-until\n" + mode + "\n"
 						wantTimeout := timeout
 						if wantTimeout == 0 {
-							wantTimeout = 30 * time.Second
+							wantTimeout = 10 * time.Second
 							if name == "search" {
 								wantTimeout = 20 * time.Second
 							}

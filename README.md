@@ -44,10 +44,10 @@ version and commit, and `./bin/pandaxng --help` lists the commands and flags.
 `search`, `fetch`, and `mcp` support `--wait-until`. Defaults
 are the same for the CLI and MCP tools:
 
-| Operation                 | Wait mode          | Timeout               |
-| ------------------------- | ------------------ | --------------------- |
-| `search`                  | `domcontentloaded` | 20 seconds per engine |
-| `fetch` / `fetch_content` | `done`             | 30 seconds            |
+| Operation                 | Wait mode           | Timeout               |
+| ------------------------- | ------------------- | --------------------- |
+| `search`                  | `domcontentloaded`  | 20 seconds per engine |
+| `fetch` / `fetch_content` | `networkalmostidle` | 10 seconds per attempt |
 
 | Mode                | When to read the page                                      |
 | ------------------- | ---------------------------------------------------------- |
@@ -161,8 +161,8 @@ link URLs and preserve code formatting less accurately. For reading pages,
 
 Runs `lightpanda fetch --dump <format> --log-format pretty --log-level info`
 (`md` is converted to `markdown`)
-with the same User-Agent and TLS flag as search. The default wait mode is `done`,
-with a 30-second timeout. The page is loaded with JavaScript
+with the same User-Agent and TLS flag as search. The default wait mode is `networkalmostidle`,
+with a 10-second timeout per attempt. The page is loaded with JavaScript
 execution, and its full content is printed in the selected format (without a JSON wrapper).
 Lightpanda logs are kept separate
 from the content; on failure, diagnostics go to stderr and the exit code is `1`.
@@ -208,7 +208,7 @@ Both transports expose the same tools:
 
 The server flags `--lightpanda`, `--timeout`, `--language`, and `--wait-until` set
 shared options. Without these flags, the tools use different defaults:
-`search` uses `domcontentloaded` / 20 seconds; `fetch_content` uses `done` / 30 seconds.
+`search` uses `domcontentloaded` / 20 seconds per engine; `fetch_content` uses `networkalmostidle` / 10 seconds per attempt.
 Explicit `mcp --timeout` and `mcp --wait-until` flags override the corresponding setting
 for both tools. The `wait_until` and `timeout` arguments are **optional**:
 omit them to use the server settings.

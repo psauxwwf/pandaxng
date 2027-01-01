@@ -183,6 +183,18 @@ func TestCLIBasics(t *testing.T) {
 		t.Fatalf("unexpected help: code=%d\nstdout:\n%s\nstderr:\n%s", result.exitCode, result.stdout, result.stderr)
 	}
 
+	for _, tc := range []struct {
+		command, want string
+	}{
+		{"fetch", "(10s)"},
+		{"mcp", "defaults: search 20s, fetch 10s"},
+	} {
+		result = runCLI(t, nil, tc.command, "--help")
+		if result.exitCode != 0 || !strings.Contains(result.stdout, tc.want) {
+			t.Fatalf("%s help: code=%d stdout=%q stderr=%q", tc.command, result.exitCode, result.stdout, result.stderr)
+		}
+	}
+
 	result = runCLI(t, nil, "--version")
 	if result.exitCode != 0 || !strings.Contains(result.stdout, "pandaxng version") {
 		t.Fatalf("unexpected version output: code=%d stdout=%q stderr=%q", result.exitCode, result.stdout, result.stderr)
@@ -220,7 +232,19 @@ func TestFetchCLI(t *testing.T) {
 	pageURL := fixture.URL + "/page"
 
 	t.Run("markdown default", func(t *testing.T) {
-		result := runCLI(t, nil, "fetch", pageURL, "--lightpanda", lightpanda, "--timeout", "10s")
+		result := runCLI(t, nil, "fetch", pageURL, "--lightpanda", lightpanda)
+		if result.exitCode != 0 {
+			t.Fatalf("fetch failed: code=%d\nstderr:\n%s", result.exitCode, result.stderr)
+		}
+		for _, want := range []string{"# Привет", "[Link](https://example.com"} {
+			if !strings.Contains(result.stdout, want) {
+				t.Fatalf("missing %q in Markdown output:\n%s", want, result.stdout)
+			}
+		}
+	})
+
+	t.Run("markdown JavaScript", func(t *testing.T) {
+		result := runCLI(t, nil, "fetch", pageURL, "--lightpanda", lightpanda, "--timeout", "10s", "--wait-until", "done")
 		if result.exitCode != 0 {
 			t.Fatalf("fetch failed: code=%d\nstderr:\n%s", result.exitCode, result.stderr)
 		}
@@ -235,7 +259,7 @@ func TestFetchCLI(t *testing.T) {
 	})
 
 	t.Run("html", func(t *testing.T) {
-		result := runCLI(t, nil, "fetch", pageURL, "--lightpanda", lightpanda, "--timeout", "10s", "--format", "html")
+		result := runCLI(t, nil, "fetch", pageURL, "--lightpanda", lightpanda, "--timeout", "10s", "--format", "html", "--wait-until", "done")
 		if result.exitCode != 0 {
 			t.Fatalf("fetch html failed: code=%d\nstderr:\n%s", result.exitCode, result.stderr)
 		}
@@ -247,7 +271,7 @@ func TestFetchCLI(t *testing.T) {
 	})
 
 	t.Run("semantic tree", func(t *testing.T) {
-		result := runCLI(t, nil, "fetch", pageURL, "--lightpanda", lightpanda, "--timeout", "10s", "--format", "semantic_tree_text")
+		result := runCLI(t, nil, "fetch", pageURL, "--lightpanda", lightpanda, "--timeout", "10s", "--format", "semantic_tree_text", "--wait-until", "done")
 		if result.exitCode != 0 {
 			t.Fatalf("fetch semantic tree failed: code=%d\nstderr:\n%s", result.exitCode, result.stderr)
 		}
@@ -423,6 +447,11 @@ func verifyMCPFetch(t *testing.T, ctx context.Context, c *client.Client, fixture
 		args["format"] = format
 	}
 	text := mcpText(t, callMCPTool(t, ctx, c, "fetch_content", args))
+	if !strings.Contains(text, marker) {
+		t.Fatalf("missing %q in default MCP fetch result:\n%s", marker, text)
+	}
+	args["wait_until"] = "done"
+	text = mcpText(t, callMCPTool(t, ctx, c, "fetch_content", args))
 	for _, want := range []string{marker, "JavaScript executed"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in MCP fetch result:\n%s", want, text)

@@ -58,7 +58,7 @@ func TestAdblockBlocksTrackingRequest(t *testing.T) {
 	}
 	defer shared.Close()
 	content, err := FetchContent(ctx, server.URL, FetchOptions{
-		Binary: binary, Timeout: 10 * time.Second, Language: "en-US", SharedAdblock: shared,
+		Binary: binary, Timeout: 10 * time.Second, Language: "en-US", WaitUntil: "done", SharedAdblock: shared,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestAdblockBlocksTrackingRequest(t *testing.T) {
 	for range 4 {
 		group.Go(func() error {
 			_, err := FetchContent(ctx, server.URL, FetchOptions{
-				Binary: binary, Timeout: 10 * time.Second, Language: "en-US", SharedAdblock: shared,
+				Binary: binary, Timeout: 10 * time.Second, Language: "en-US", WaitUntil: "done", SharedAdblock: shared,
 			})
 			return err
 		})
@@ -116,7 +116,7 @@ func TestAdblockBlocksTrackingRequest(t *testing.T) {
 	}
 
 	_, err = FetchContent(ctx, server.URL, FetchOptions{
-		Binary: binary, Timeout: 10 * time.Second, Language: "en-US", DisableAdblock: true, SharedAdblock: shared,
+		Binary: binary, Timeout: 10 * time.Second, Language: "en-US", WaitUntil: "done", DisableAdblock: true, SharedAdblock: shared,
 	})
 	if err != nil {
 		t.Fatal(err)

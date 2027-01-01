@@ -9,7 +9,7 @@ func TestNormalizeWaitUntil(t *testing.T) {
 	for _, mode := range []string{"", "load", "domcontentloaded", "networkalmostidle", "networkidle", "done"} {
 		want := mode
 		if want == "" {
-			want = "done"
+			want = "networkalmostidle"
 		}
 		if got, err := NormalizeWaitUntil(mode, DefaultFetchWaitUntil); err != nil || got != want {
 			t.Fatalf("mode %q: got %q, %v; want %q", mode, got, err, want)
