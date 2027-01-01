@@ -1,7 +1,6 @@
 package e2e_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +59,31 @@ type cliResult struct {
 	stdout   string
 	stderr   string
 	exitCode int
+}
+
+type capturedOutput struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	firstLine chan string
+}
+
+func (c *capturedOutput) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n, err := c.buf.Write(p)
+	if c.firstLine != nil {
+		if end := bytes.IndexByte(c.buf.Bytes(), '\n'); end >= 0 {
+			c.firstLine <- string(c.buf.Bytes()[:end+1])
+			c.firstLine = nil
+		}
+	}
+	return n, err
+}
+
+func (c *capturedOutput) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
 }
 
 func runCLI(t *testing.T, env []string, args ...string) cliResult {
@@ -491,26 +516,52 @@ func TestMCPStdio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdout, childStdout, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	var stdoutLog, stderr capturedOutput
+	cmd.Stdout, cmd.Stderr = childStdout, &stderr
 	if err := cmd.Start(); err != nil {
+		stdout.Close()
+		childStdout.Close()
 		t.Fatal(err)
 	}
+	childStdout.Close()
+	clientStdout, forward := io.Pipe()
+	drained := make(chan struct{})
+	go func() {
+		if _, err := io.Copy(io.MultiWriter(&stdoutLog, forward), stdout); err != nil {
+			_, _ = io.Copy(&stdoutLog, stdout)
+		}
+		forward.Close()
+		stdout.Close()
+		close(drained)
+	}()
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
 	exited := false
-	defer func() {
+	drainComplete := false
+	cleanup := func() {
+		forward.Close()
 		if !exited {
 			_ = cmd.Process.Kill()
 			<-waitCh
+			exited = true
+		}
+		if !drainComplete {
+			<-drained
+			drainComplete = true
+		}
+	}
+	defer func() {
+		cleanup()
+		if t.Failed() {
+			t.Logf("stdio server stdout:\n%s\nstderr:\n%s", stdoutLog.String(), stderr.String())
 		}
 	}()
 
-	c := client.NewClient(transport.NewIO(stdout, stdin, nil))
+	c := client.NewClient(transport.NewIO(clientStdout, stdin, nil))
 	defer c.Close()
 	initializeMCP(t, ctx, c)
 	listToolNames(t, ctx, c)
@@ -525,15 +576,25 @@ func TestMCPStdio(t *testing.T) {
 	}
 
 	_ = stdin.Close()
-	c.Close()
-	select {
-	case err := <-waitCh:
-		exited = true
-		if err != nil {
-			t.Fatalf("stdio server exited with %v\nstderr:\n%s", err, stderr.String())
+	waitForExit, waitForDrain := waitCh, drained
+	timer := time.NewTimer(6 * time.Second)
+	defer timer.Stop()
+	var exitErr error
+	for waitForExit != nil || waitForDrain != nil {
+		select {
+		case exitErr = <-waitForExit:
+			exited = true
+			waitForExit = nil
+		case <-waitForDrain:
+			drainComplete = true
+			waitForDrain = nil
+		case <-timer.C:
+			cleanup()
+			t.Fatalf("stdio server did not stop at EOF\nstdout:\n%s\nstderr:\n%s", stdoutLog.String(), stderr.String())
 		}
-	case <-time.After(6 * time.Second):
-		t.Fatalf("stdio server did not stop at EOF\nstderr:\n%s", stderr.String())
+	}
+	if exitErr != nil {
+		t.Fatalf("stdio server exited with %v\nstdout:\n%s\nstderr:\n%s", exitErr, stdoutLog.String(), stderr.String())
 	}
 }
 
@@ -546,36 +607,28 @@ func TestMCPHTTP(t *testing.T) {
 	cmd := exec.CommandContext(ctx, binaryPath, "mcp", "--transport", "http",
 		"--listen", "127.0.0.1:0", "--lightpanda", wrapper, "--timeout", "10s")
 	cmd.Env = append(os.Environ(), env...)
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	lineCh := make(chan string, 1)
+	stderr := capturedOutput{firstLine: lineCh}
+	var stdout capturedOutput
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
 	exited := false
-	defer func() {
+	cleanup := func() {
 		if !exited {
 			_ = cmd.Process.Kill()
 			<-waitCh
+			exited = true
 		}
-	}()
-
-	lineCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	reader := bufio.NewReader(stderrPipe)
-	go func() {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			errCh <- err
-			return
+	}
+	defer func() {
+		cleanup()
+		if t.Failed() {
+			t.Logf("HTTP server stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 		}
-		lineCh <- line
-		_, _ = io.Copy(io.Discard, reader)
 	}()
 
 	var endpoint string
@@ -583,10 +636,12 @@ func TestMCPHTTP(t *testing.T) {
 	case line := <-lineCh:
 		endpoint = strings.TrimSpace(strings.TrimPrefix(line, "MCP HTTP listening on http://"))
 		endpoint = "http://" + endpoint
-	case err := <-errCh:
-		t.Fatalf("HTTP server failed to start: %v\nstdout:\n%s", err, stdout.String())
+	case err := <-waitCh:
+		exited = true
+		t.Fatalf("HTTP server exited during startup: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 	case <-ctx.Done():
-		t.Fatal("HTTP server startup timed out")
+		cleanup()
+		t.Fatalf("HTTP server startup timed out\nstdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 	}
 	if !strings.HasPrefix(endpoint, "http://127.0.0.1:") || !strings.HasSuffix(endpoint, "/mcp") {
 		t.Fatalf("unexpected MCP endpoint %q", endpoint)
@@ -609,9 +664,10 @@ func TestMCPHTTP(t *testing.T) {
 	case err := <-waitCh:
 		exited = true
 		if err != nil {
-			t.Fatalf("HTTP server shutdown failed: %v", err)
+			t.Fatalf("HTTP server shutdown failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("HTTP server did not stop after interrupt")
+		cleanup()
+		t.Fatalf("HTTP server did not stop after interrupt\nstdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 	}
 }

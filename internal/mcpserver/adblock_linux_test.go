@@ -75,10 +75,13 @@ esac
 			if err != nil {
 				t.Fatal(err)
 			}
-			stdout, err := cmd.StdoutPipe()
+			stdout, stdoutWriter, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer stdout.Close()
+			defer stdoutWriter.Close()
+			cmd.Stdout = stdoutWriter
 			cmd.Stderr = os.Stderr
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -89,6 +92,9 @@ esac
 					_ = cmd.Wait()
 				}
 			}()
+			if err := stdoutWriter.Close(); err != nil {
+				t.Fatal(err)
+			}
 			c := client.NewClient(transport.NewIO(stdout, stdin, nil))
 			defer c.Close()
 			initialize(t, ctx, c)
@@ -160,6 +166,8 @@ esac
 					t.Fatalf("server exit: %v", err)
 				}
 			case <-ctx.Done():
+				_ = cmd.Process.Kill()
+				<-done
 				t.Fatal("server did not exit")
 			}
 			if _, err := os.Stat(fmt.Sprintf("/proc/%d/fd", cmd.Process.Pid)); !os.IsNotExist(err) {
