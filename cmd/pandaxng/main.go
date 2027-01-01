@@ -29,7 +29,14 @@ func main() {
 	}
 }
 
+type commonOptions struct {
+	language       string
+	binary         string
+	disableAdblock bool
+}
+
 func rootCmd() *cobra.Command {
+	var common commonOptions
 	root := &cobra.Command{
 		Use:           "pandaxng",
 		Short:         "Web search and page fetching through Lightpanda",
@@ -42,7 +49,10 @@ func rootCmd() *cobra.Command {
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
-	root.AddCommand(searchCmd(), fetchCmd(), mcpCmd())
+	root.PersistentFlags().StringVar(&common.language, "language", "en-US", "browser locale")
+	root.PersistentFlags().StringVar(&common.binary, "lightpanda", "lightpanda", "Lightpanda executable")
+	root.PersistentFlags().BoolVar(&common.disableAdblock, "disable-adblock", false, "disable EasyList and EasyPrivacy filtering")
+	root.AddCommand(searchCmd(&common), fetchCmd(&common), mcpCmd(&common))
 	return root
 }
 
@@ -52,7 +62,7 @@ type searchConfig struct {
 	options     pandaxng.Options
 }
 
-func searchCmd() *cobra.Command {
+func searchCmd(common *commonOptions) *cobra.Command {
 	var options pandaxng.Options
 	var listEngines bool
 	cmd := &cobra.Command{
@@ -65,6 +75,7 @@ func searchCmd() *cobra.Command {
 			return cobra.ExactArgs(1)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			options.Language, options.Binary, options.DisableAdblock = common.language, common.binary, common.disableAdblock
 			cfg := searchConfig{listEngines: listEngines, options: options}
 			if !listEngines {
 				cfg.query = args[0]
@@ -77,9 +88,6 @@ func searchCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&options.Timeout, "timeout", pandaxng.DefaultSearchTimeout, "timeout per engine (1s–2m)")
 	waitUntilFlag(cmd, &options.WaitUntil, pandaxng.DefaultSearchWaitUntil)
 	cmd.Flags().IntVar(&options.Jobs, "jobs", 4, "parallel browsers (1–4)")
-	cmd.Flags().StringVar(&options.Language, "language", "en-US", "browser locale")
-	cmd.Flags().StringVar(&options.Binary, "lightpanda", "lightpanda", "Lightpanda executable")
-	cmd.Flags().BoolVar(&options.DisableAdblock, "disable-adblock", false, "disable EasyList and EasyPrivacy filtering")
 	cmd.Flags().BoolVar(&listEngines, "list-engines", false, "list supported engines")
 	return cmd
 }
@@ -110,22 +118,20 @@ func runSearch(ctx context.Context, cfg searchConfig, output io.Writer) error {
 	return errors.New("search: no search engine returned a successful response")
 }
 
-func fetchCmd() *cobra.Command {
+func fetchCmd(common *commonOptions) *cobra.Command {
 	var options pandaxng.FetchOptions
 	cmd := &cobra.Command{
 		Use:   "fetch URL",
 		Short: "Fetch a page through Lightpanda as Markdown, HTML or a text semantic tree",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			options.Language, options.Binary, options.DisableAdblock = common.language, common.binary, common.disableAdblock
 			return runFetch(cmd.Context(), args[0], options, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().DurationVar(&options.Timeout, "timeout", pandaxng.DefaultFetchTimeout, "fetch timeout (1s–2m)")
 	cmd.Flags().StringVar(&options.Format, "format", pandaxng.DefaultFetchFormat, "output format: md, html, semantic_tree_text (markdown is an alias for md)")
 	waitUntilFlag(cmd, &options.WaitUntil, pandaxng.DefaultFetchWaitUntil)
-	cmd.Flags().StringVar(&options.Language, "language", "en-US", "browser locale")
-	cmd.Flags().StringVar(&options.Binary, "lightpanda", "lightpanda", "Lightpanda executable")
-	cmd.Flags().BoolVar(&options.DisableAdblock, "disable-adblock", false, "disable EasyList and EasyPrivacy filtering")
 	return cmd
 }
 

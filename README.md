@@ -41,6 +41,10 @@ Three commands with no aliases: `search` to search (JSON), `fetch` to read a pag
 and `mcp` to start the MCP server. `./bin/pandaxng --version` prints the embedded
 version and commit, and `./bin/pandaxng --help` lists the commands and flags.
 
+Shared flags (`--lightpanda`, `--language`, and `--disable-adblock`) can be
+placed before or after the subcommand. Set `--timeout` and `--wait-until` after
+the subcommand.
+
 `search`, `fetch`, and `mcp` support `--wait-until`. Defaults
 are the same for the CLI and MCP tools:
 

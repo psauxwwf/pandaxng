@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,7 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"pandaxng/internal/pandaxng"
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/spf13/cobra"
 )
 
 func TestListEngines(t *testing.T) {
@@ -52,8 +56,10 @@ func TestSubcommandHelp(t *testing.T) {
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(output.String(), "--wait-until") {
-				t.Fatalf("missing --wait-until in %s help: %s", name, output.String())
+			for _, flag := range []string{"--wait-until", "--language", "--lightpanda", "--disable-adblock"} {
+				if !strings.Contains(output.String(), flag) {
+					t.Fatalf("missing %s in %s help: %s", flag, name, output.String())
+				}
 			}
 		})
 	}
@@ -73,21 +79,78 @@ func TestUnknownFlag(t *testing.T) {
 	}
 }
 
+func TestLightpandaCancellationHelper(t *testing.T) {
+	socket := os.Getenv("PANDAXNG_CLI_CANCEL_SOCKET")
+	if socket == "" {
+		return
+	}
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("started")); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, conn)
+}
+
 func TestContextCancellation(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "lightpanda")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "started.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PANDAXNG_CLI_CANCEL_SOCKET", socket)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "lightpanda")
+	script := "#!/bin/sh\nexec " + strconv.Quote(self) + " -test.run=^TestLightpandaCancellationHelper$\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := rootCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"fetch", "https://example.com", "--lightpanda", binary, "--disable-adblock"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("fake Lightpanda did not start: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ready := make([]byte, len("started"))
+	if _, err := io.ReadFull(conn, ready); err != nil || string(ready) != "started" {
+		t.Fatalf("fake Lightpanda readiness = %q, error %v", ready, err)
+	}
 	cancel()
-	err := runFetch(ctx, "https://example.com", pandaxng.FetchOptions{Binary: binary, Timeout: time.Second}, io.Discard)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context cancellation, got %v", err)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context cancellation, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ExecuteContext did not stop after cancellation")
+	}
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("fake Lightpanda is still connected: read %d, error %v", n, err)
 	}
 }
 
 func TestSearchDefaultJobs(t *testing.T) {
-	flag := searchCmd().Flags().Lookup("jobs")
+	flag := searchCmd(&commonOptions{}).Flags().Lookup("jobs")
 	if flag == nil || flag.DefValue != "4" || !strings.Contains(flag.Usage, "1–4") {
 		t.Fatalf("unexpected jobs flag: %+v", flag)
 	}
@@ -125,7 +188,7 @@ printf '%s\n' '{"status":"ok","results":[{"url":"https://www.bing.com/ck/a?u=a1a
 	if report["bing"].Status != "ok" {
 		t.Fatalf("missing engine metadata: %s", output.String())
 	}
-	engines, err := searchCmd().Flags().GetStringSlice("engines")
+	engines, err := searchCmd(&commonOptions{}).Flags().GetStringSlice("engines")
 	if err != nil || strings.Join(engines, ",") != "duckduckgo,brave,yahoo,bing" {
 		t.Fatalf("unexpected default engines: %v, error %v", engines, err)
 	}
@@ -256,22 +319,136 @@ esac
 	}
 }
 
-func TestDisableAdblockFlagDefaults(t *testing.T) {
-	for _, cmd := range rootCmd().Commands() {
-		if cmd.Hidden {
-			continue
+func TestCommonFlags(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "lightpanda")
+	script := `#!/bin/sh
+locale=
+adblock=disabled
+previous=
+for arg in "$@"; do
+  if [ "$previous" = --locale ]; then locale=$arg; fi
+  if [ "$arg" = --adblock-lists ]; then adblock=enabled; fi
+  previous=$arg
+done
+case "$1" in
+  run) cat >/dev/null; printf '{"status":"ok","results":[{"url":"https://example.com/","title":"%s|%s"}]}\n' "$locale" "$adblock" ;;
+  fetch) printf '%s|%s' "$locale" "$adblock" ;;
+  *) exit 9 ;;
+esac
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, command := range []string{"search", "fetch", "mcp"} {
+		for _, position := range []string{"default", "before", "after", "mixed", "override"} {
+			t.Run(command+"/"+position, func(t *testing.T) {
+				args := []string{command}
+				switch command {
+				case "search":
+					args = append(args, "test", "--engines", "bing")
+				case "fetch":
+					args = append(args, "https://example.com")
+				}
+				want := "en-US|enabled"
+				if position != "default" {
+					flags := []string{"--language", "fr-FR", "--lightpanda", binary, "--disable-adblock"}
+					switch position {
+					case "before":
+						args = append(flags, args...)
+					case "after":
+						args = append(args, flags...)
+					case "mixed":
+						args = append(flags[:4:4], args...)
+						args = append(args, flags[4])
+					case "override":
+						args = append(flags, args...)
+						args = append(args, "--disable-adblock=false")
+					}
+					want = "fr-FR|disabled"
+					if position == "override" {
+						want = "fr-FR|enabled"
+					}
+				}
+				cmd := rootCmd()
+				cmd.SetArgs(args)
+				if command == "mcp" {
+					testMCPCommonFlags(t, cmd, want)
+					return
+				}
+				var output bytes.Buffer
+				cmd.SetOut(&output)
+				if err := cmd.Execute(); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(output.String(), want) {
+					t.Fatalf("expected %q, got %q", want, output.String())
+				}
+			})
 		}
-		value, err := cmd.Flags().GetBool("disable-adblock")
-		if err != nil || value {
-			t.Fatalf("%s: default disable-adblock = %v, error %v", cmd.Name(), value, err)
+	}
+}
+
+func testMCPCommonFlags(t *testing.T, cmd *cobra.Command, want string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	serverIn, clientOut := io.Pipe()
+	clientIn, serverOut := io.Pipe()
+	cmd.SetIn(serverIn)
+	cmd.SetOut(serverOut)
+	cmd.SetErr(io.Discard)
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.ExecuteContext(ctx)
+		serverOut.Close()
+		done <- err
+	}()
+	c := client.NewClient(transport.NewIO(clientIn, clientOut, nil))
+	finished := false
+	defer func() {
+		clientOut.Close()
+		if !finished {
+			cancel()
+			serverOut.Close()
+			serverIn.Close()
+			<-done
 		}
-		if err := cmd.Flags().Set("disable-adblock", "true"); err != nil {
-			t.Fatal(err)
+		c.Close()
+	}()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var init mcp.InitializeRequest
+	init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	init.Params.ClientInfo = mcp.Implementation{Name: "pandaxng-test", Version: "1"}
+	if _, err := c.Initialize(ctx, init); err != nil {
+		t.Fatal(err)
+	}
+	var request mcp.CallToolRequest
+	request.Params.Name = "fetch_content"
+	request.Params.Arguments = map[string]any{"url": "https://example.com"}
+	result, err := c.CallTool(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || len(result.Content) != 1 {
+		t.Fatalf("unexpected MCP result: %+v", result)
+	}
+	text, ok := result.Content[0].(mcp.TextContent)
+	if !ok || text.Text != want {
+		t.Fatalf("MCP result = %+v, want %q", result.Content[0], want)
+	}
+	clientOut.Close()
+	select {
+	case err := <-done:
+		finished = true
+		if err != nil {
+			t.Fatalf("MCP server shutdown: %v", err)
 		}
-		value, err = cmd.Flags().GetBool("disable-adblock")
-		if err != nil || !value {
-			t.Fatalf("%s: flag did not set disable-adblock: %v, error %v", cmd.Name(), value, err)
-		}
+	case <-ctx.Done():
+		t.Fatalf("MCP server did not stop at EOF: %v", ctx.Err())
 	}
 }
 
@@ -320,7 +497,6 @@ printf '%s\n' '{"status":"empty","results":[]}'
 func TestFetchArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"fetch"},
-		{"fetch", "https://example.com", "extra"},
 		{"fetch", "file:///etc/passwd"},
 		{"fetch", "https://example.com", "--timeout", "0s"},
 		{"fetch", "https://example.com", "--format", "pdf"},
@@ -330,6 +506,15 @@ func TestFetchArguments(t *testing.T) {
 		if err := cmd.Execute(); err == nil {
 			t.Fatalf("expected error for %v", args)
 		}
+	}
+}
+
+func TestFetchExtraArgument(t *testing.T) {
+	cmd := rootCmd()
+	cmd.SetArgs([]string{"fetch", "https://example.com", "extra"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "received 2") {
+		t.Fatalf("expected extra argument error, got %v", err)
 	}
 }
 
@@ -363,7 +548,7 @@ func TestFetchFormatCommand(t *testing.T) {
 			}
 		})
 	}
-	format, err := fetchCmd().Flags().GetString("format")
+	format, err := fetchCmd(&commonOptions{}).Flags().GetString("format")
 	if err != nil || format != "md" {
 		t.Fatalf("default format %q, error %v", format, err)
 	}
@@ -387,7 +572,7 @@ func TestCommands(t *testing.T) {
 }
 
 func TestMCPDisablePrivateURLs(t *testing.T) {
-	cmd := mcpCmd()
+	cmd := mcpCmd(&commonOptions{})
 	disabled, err := cmd.Flags().GetBool("disable-private-urls")
 	if err != nil || disabled {
 		t.Fatalf("private URLs should be allowed by default: %v, %v", disabled, err)

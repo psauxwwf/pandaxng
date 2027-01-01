@@ -40,6 +40,7 @@ its own timeout. Cancellation and HTTP error status alone do not trigger a retry
 - CLI: Cobra with `charm.land/fang/v2` (not legacy `github.com/charmbracelet/fang`).
   `version` and `commit` are `main` string variables injected via `-ldflags` by
   the Taskfile and passed to `fang.WithVersion`/`fang.WithCommit`.
+  Shared flags work before or after the subcommand and retain their values.
 - Errors: wrap with context using `fmt.Errorf("operation: %w", err)`; return or
   log once, never both. Reports keep per-engine errors instead of failing the
   whole search when another engine succeeds.
